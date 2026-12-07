@@ -1,0 +1,49 @@
+{
+  "run_name": "mla_d_c128_lr0.002_seed11111_fused",
+  "args": {
+    "attn": "mla",
+    "attn_arg": [
+      "d_c=128"
+    ],
+    "fused": true,
+    "epochs": 5,
+    "samples_per_epoch": 20000,
+    "batch_size": 128,
+    "lr": 0.002,
+    "seed": 11111,
+    "max_len": 40,
+    "vocab": 10000,
+    "n_embd": 256,
+    "n_head": 8,
+    "dropout": 0.1,
+    "val_samples": 1000,
+    "bleu_samples": 100,
+    "max_steps": 0,
+    "runs_dir": "runs",
+    "run_name": null,
+    "resume": true,
+    "skip_bleu": false
+  },
+  "env": {
+    "timestamp": "2026-12-04 20:38:52",
+    "host": "DESKTOP-DG7FKK5",
+    "gpu": "NVIDIA GeForce RTX 5070 Ti Laptop GPU",
+    "driver": "616.56",
+    "cuda": "12.8",
+    "python": "3.12.3",
+    "commit": "b0b63fd"
+  },
+  "params_total": 6590736,
+  "params_attn": 919552,
+  "cache_floats_per_token_per_layer": 128,
+  "data_size": {
+    "train": 97976,
+    "validation": 4512,
+    "test": 100
+  },
+  "final_val_loss": 3.3992,
+  "final_val_ppl": 29.94,
+  "epochs_done": 5,
+  "bleu": 13.1,
+  "bleu_time_s": 257.9
+}

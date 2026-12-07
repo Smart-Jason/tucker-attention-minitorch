@@ -1,0 +1,23 @@
+{
+  "run_name": "mla_d_c128_lr0.002_seed11111_fused",
+  "env": {
+    "timestamp": "2026-12-05 00:44:24",
+    "host": "DESKTOP-DG7FKK5",
+    "gpu": "NVIDIA GeForce RTX 5070 Ti Laptop GPU",
+    "driver": "616.56",
+    "cuda": "12.8",
+    "python": "3.12.3",
+    "commit": "b0b63fd"
+  },
+  "val_loss": 3.3744,
+  "val_ppl": 29.207,
+  "val_sentences": 4512,
+  "bleu": 14.39,
+  "bleu_ci95": [
+    12.86,
+    15.83
+  ],
+  "test_sentences": 500,
+  "bleu_first100": 13.1,
+  "bleu_time_s": 1341.4
+}

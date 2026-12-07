@@ -1,0 +1,18 @@
+__pycache__/
+*.pyc
+*.egg-info/
+.venv/
+.pytest_cache/
+.hypothesis/
+workdir*/
+
+# training runs: keep metrics/summaries, not the big checkpoints
+runs/**/ckpt*.npz
+runs/**/ckpt_meta.pkl
+runs/**/tokenizer_*/
+runs/**/smoke*/
+runs/**/logs/
+figures/
+logs_runs/
+results/smoke/
+scripts/tinystories_session.sh

@@ -1,0 +1,49 @@
+{
+  "run_name": "gqa_n_kv2_lr0.002_seed11111_fused",
+  "args": {
+    "attn": "gqa",
+    "attn_arg": [
+      "n_kv=2"
+    ],
+    "fused": true,
+    "epochs": 5,
+    "samples_per_epoch": 20000,
+    "batch_size": 128,
+    "lr": 0.002,
+    "seed": 11111,
+    "max_len": 40,
+    "vocab": 10000,
+    "n_embd": 256,
+    "n_head": 8,
+    "dropout": 0.1,
+    "val_samples": 1000,
+    "bleu_samples": 100,
+    "max_steps": 0,
+    "runs_dir": "runs",
+    "run_name": null,
+    "resume": true,
+    "skip_bleu": false
+  },
+  "env": {
+    "timestamp": "2026-12-01 23:39:45",
+    "host": "DESKTOP-DG7FKK5",
+    "gpu": "NVIDIA GeForce RTX 5070 Ti Laptop GPU",
+    "driver": "616.56",
+    "cuda": "12.8",
+    "python": "3.12.3",
+    "commit": "be4aee6"
+  },
+  "params_total": 6329104,
+  "params_attn": 657920,
+  "cache_floats_per_token_per_layer": 128,
+  "data_size": {
+    "train": 97976,
+    "validation": 4512,
+    "test": 100
+  },
+  "final_val_loss": 3.4334,
+  "final_val_ppl": 30.983,
+  "epochs_done": 5,
+  "bleu": 11.34,
+  "bleu_time_s": 255.9
+}

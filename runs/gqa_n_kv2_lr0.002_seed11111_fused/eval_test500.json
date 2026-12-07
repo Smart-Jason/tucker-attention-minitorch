@@ -1,0 +1,23 @@
+{
+  "run_name": "gqa_n_kv2_lr0.002_seed11111_fused",
+  "env": {
+    "timestamp": "2026-12-02 03:55:38",
+    "host": "DESKTOP-DG7FKK5",
+    "gpu": "NVIDIA GeForce RTX 5070 Ti Laptop GPU",
+    "driver": "616.56",
+    "cuda": "12.8",
+    "python": "3.12.3",
+    "commit": "c9c3442"
+  },
+  "val_loss": 3.4098,
+  "val_ppl": 30.258,
+  "val_sentences": 4512,
+  "bleu": 13.78,
+  "bleu_ci95": [
+    12.3,
+    15.18
+  ],
+  "test_sentences": 500,
+  "bleu_first100": 11.34,
+  "bleu_time_s": 1237.0
+}

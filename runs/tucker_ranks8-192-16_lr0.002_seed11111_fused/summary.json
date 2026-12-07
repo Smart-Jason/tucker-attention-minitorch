@@ -1,0 +1,49 @@
+{
+  "run_name": "tucker_ranks8-192-16_lr0.002_seed11111_fused",
+  "args": {
+    "attn": "tucker",
+    "attn_arg": [
+      "ranks=8,192,16"
+    ],
+    "fused": true,
+    "epochs": 5,
+    "samples_per_epoch": 20000,
+    "batch_size": 128,
+    "lr": 0.002,
+    "seed": 11111,
+    "max_len": 40,
+    "vocab": 10000,
+    "n_embd": 256,
+    "n_head": 8,
+    "dropout": 0.1,
+    "val_samples": 1000,
+    "bleu_samples": 100,
+    "max_steps": 0,
+    "runs_dir": "runs",
+    "run_name": null,
+    "resume": true,
+    "skip_bleu": false
+  },
+  "env": {
+    "timestamp": "2026-12-05 04:21:37",
+    "host": "DESKTOP-DG7FKK5",
+    "gpu": "NVIDIA GeForce RTX 5070 Ti Laptop GPU",
+    "driver": "616.56",
+    "cuda": "12.8",
+    "python": "3.12.3",
+    "commit": "b0b63fd"
+  },
+  "params_total": 6295312,
+  "params_attn": 624128,
+  "cache_floats_per_token_per_layer": 32,
+  "data_size": {
+    "train": 97976,
+    "validation": 4512,
+    "test": 100
+  },
+  "final_val_loss": 3.5467,
+  "final_val_ppl": 34.699,
+  "epochs_done": 5,
+  "bleu": 10.68,
+  "bleu_time_s": 314.1
+}

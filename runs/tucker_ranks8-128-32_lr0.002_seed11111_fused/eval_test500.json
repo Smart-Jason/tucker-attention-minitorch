@@ -1,0 +1,23 @@
+{
+  "run_name": "tucker_ranks8-128-32_lr0.002_seed11111_fused",
+  "env": {
+    "timestamp": "2026-12-03 15:11:11",
+    "host": "DESKTOP-DG7FKK5",
+    "gpu": "NVIDIA GeForce RTX 5070 Ti Laptop GPU",
+    "driver": "616.56",
+    "cuda": "12.8",
+    "python": "3.12.3",
+    "commit": "f096357"
+  },
+  "val_loss": 3.4089,
+  "val_ppl": 30.233,
+  "val_sentences": 4512,
+  "bleu": 14.07,
+  "bleu_ci95": [
+    12.44,
+    15.56
+  ],
+  "test_sentences": 500,
+  "bleu_first100": 12.51,
+  "bleu_time_s": 1544.3
+}
