@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tucker Approximate Attention: Implementation and Evaluation for Long-Context Scaling</title>
+<meta name="description" content="Tucker attention, MLA, GQA/MQA and a KV cache implemented in MiniTorch, evaluated on cache size, translation quality, decoding speed and long-context retrieval.">
+<meta property="og:title" content="Tucker Approximate Attention in MiniTorch">
+<meta property="og:description" content="Low-rank latent KV caches: 1/4 to 1/16 of MHA's cache at matched quality, up to 2.7x faster decoding.">
+<meta property="og:image" content="static/img/cache_layout.png">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+  onload="renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'\\(',right:'\\)',display:false}]});"></script>
+<link rel="stylesheet" href="static/style.css">
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <p class="venue">CMU 11-868 Large Language Model Systems · Fall 2026</p>
+    <h1>Tucker Approximate Attention:<br>Implementation and Evaluation for Long-Context Scaling</h1>
+    <p class="authors">Jiesen Long &nbsp;·&nbsp; Soumil Gupta &nbsp;·&nbsp; Lucas Qin</p>
+    <p class="affil">Carnegie Mellon University</p>
+    <div class="buttons">
+      <a class="btn" href="https://github.com/Smart-Jason/tucker-attention-minitorch">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+        Code
+      </a>
+      <a class="btn" href="#bibtex">BibTeX</a>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+
+<section class="tldr">
+  <p><strong>TL;DR</strong> We implement Tucker attention, a low-rank factorization of the attention
+  weights that caches only small latent keys and values, inside MiniTorch, together with GQA/MQA, MLA,
+  latent RoPE and a KV cache. It shrinks the cache to <strong>1/4&ndash;1/16</strong> of multi-head
+  attention at matched quality, decodes <strong>up to 2.7&times; faster</strong>, and keeps
+  <strong>99&ndash;100% recall</strong> on long-context retrieval inside the training window.</p>
+</section>
+
+<figure class="teaser">
+  <img src="static/img/cache_layout.png" alt="What one token stores in the KV cache of one layer, for each attention variant">
+  <figcaption>What one token stores in the KV cache of one layer, drawn to scale (\(d=256\), \(H=8\),
+  \(d_h=32\)). MHA, GQA and MQA store per-head keys and values; Tucker attention stores two small latents
+  shared by all heads; MLA stores one latent that serves as both keys and values.</figcaption>
+</figure>
+
+<section id="abstract">
+  <h2>Abstract</h2>
+  <p>During autoregressive decoding, every step reads a key-value (KV) cache that grows linearly with the
+  context, so at long contexts the cache, not the weights, limits memory and decoding speed. Tucker
+  attention factorizes the attention weights with a Tucker decomposition and caches only low-rank latent
+  keys and values; multi-query, grouped-query and multi-head latent attention (MQA, GQA, MLA) are special
+  cases of it. We implement Tucker attention, MLA, GQA/MQA, rotary position embeddings (per-head and
+  latent-space RoPE) and a KV cache with incremental decoding in MiniTorch, and compare them with
+  multi-head attention (MHA) on IWSLT14 German&ndash;English translation, multi-query associative recall
+  (MQAR) up to 8192 tokens, and TinyStories language modeling with passkey and needle-in-a-haystack
+  retrieval. Tucker attention shrinks the cache to 1/4&ndash;1/16 of MHA's (8.6&nbsp;GB to
+  2.1&ndash;0.5&nbsp;GB at batch 32 and 32k tokens). At the same cache size it matches GQA with 20% fewer
+  attention weights, matches MQA, and reaches cache sizes that head sharing cannot. The compressed variants
+  decode up to 1.7&times; faster than MHA on a laptop GPU and up to 2.7&times; on an H100, and train as fast
+  as MHA. A profiling study shows that what is left of a decoding step is MiniTorch's fixed cost per
+  operation.</p>
+</section>
+
+<section id="highlights">
+  <div class="cards">
+    <div class="card"><span class="big">1/16</span><span>smallest KV cache vs. MHA, a size no GQA/MQA configuration reaches</span></div>
+    <div class="card"><span class="big">&minus;20%</span><span>attention weights vs. GQA at the same cache and quality</span></div>
+    <div class="card"><span class="big">2.7&times;</span><span>faster decoding than MHA on an H100 (batch 32, 1024 tokens)</span></div>
+    <div class="card"><span class="big">99&ndash;100%</span><span>MQAR recall inside the training window with &ge;&nbsp;64 cached floats per token</span></div>
+  </div>
+</section>
+
+<section id="method">
+  <h2>Method</h2>
+  <h3>Tucker attention</h3>
+  <p>For head \(i\), the query and key projections form the pre-softmax matrix
+  \(W_i = W_i^Q (W_i^K)^\top \in \mathbb{R}^{d\times d}\), and the value and output projections form the
+  post-softmax matrix \(\widetilde W_i = (W_i^V W_i^O)^\top\). Stacking over heads gives two third-order
+  tensors \(\mathcal{W}, \widetilde{\mathcal{W}} \in \mathbb{R}^{H\times d\times d}\), which Tucker
+  attention (<a href="https://proceedings.mlr.press/v306/klein26a.html">Klein et al., 2026</a>) factorizes as</p>
+  $$\mathcal{W} = \mathcal{C}\times_1 U_1 \times_2 U_2 \times_3 U_3, \qquad
+  \widetilde{\mathcal{W}} = \widetilde{\mathcal{C}}\times_1 \widetilde U_1 \times_2 \widetilde U_2 \times_3 \widetilde U_3 ,$$
+  <p>with core \(\mathcal{C}\in\mathbb{R}^{r_1\times r_2\times r_3}\) and factors
+  \(U_1\in\mathbb{R}^{H\times r_1}\), \(U_2\in\mathbb{R}^{d\times r_2}\), \(U_3\in\mathbb{R}^{d\times r_3}\).
+  The score of head \(i\) between tokens \(x\) and \(y\) becomes \((xU_2)\,G_i\,(yU_3)^\top\) with
+  \(G = \mathcal{C}\times_1 U_1\), so the keys \(K = XU_3\) and values \(V = X\widetilde U_3\) are
+  <em>shared by all heads</em> and are the only things that need to be cached:</p>
+  $$M_{\text{KV,MHA}} = 2\,BLNHd_h\,b \qquad\longrightarrow\qquad M_{\text{KV,Tucker}} = BLN\,(r_3 + s_3)\,b .$$
+
+  <h3>One family, many special cases</h3>
+  <p>Head sharing and latent attention are points in the same rank space. GQA and MQA shrink only the
+  key/value mode; Tucker attention can also compress the head mode (\(r_1 &lt; H\)) and the query/output mode
+  (\(r_2 &lt; d\)). MLA is Tucker attention whose key and value factors are <em>tied</em>
+  (\(U_3 = \widetilde U_3\)), so one latent of width \(d_c\) is cached instead of two.</p>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>Variant</th><th>Tucker ranks</th><th>Cache (floats / token / layer)</th></tr></thead>
+    <tbody>
+      <tr><td>MHA</td><td>\((H, d, d)\)</td><td>\(2d\)</td></tr>
+      <tr><td>GQA with \(n_{kv}\) KV heads</td><td>\((H, d, n_{kv} d_h)\)</td><td>\(2 n_{kv} d_h\)</td></tr>
+      <tr><td>MQA</td><td>\((H, d, d_h)\)</td><td>\(2 d_h\)</td></tr>
+      <tr><td>MLA</td><td>\((H, d, d_c)\), \(U_3 = \widetilde U_3\)</td><td>\(d_c\)</td></tr>
+      <tr><td>Tucker</td><td>any \((r_1, r_2, r_3)\)</td><td>\(r_3 + s_3\)</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p>We verify these equivalences numerically: with weights converted from MHA, GQA and MQA, our NumPy
+  Tucker reference matches them to about \(10^{-10}\), and an MLA layer matches our Tucker module with tied
+  factors.</p>
+</section>
+
+<section id="implementation">
+  <h2>Implementation in MiniTorch</h2>
+  <p>MiniTorch, the framework from the course assignments, only had a full forward pass: generating a token
+  meant rerunning the whole sequence through every layer. We added the pieces below; the existing forward
+  pass and training code are unchanged.</p>
+
+  <h3>A KV cache that knows nothing about attention</h3>
+  <p>Each variant caches something different (per-head \(K,V\); fewer heads; two latents; one latent). So the
+  cache only owns memory, and each attention module decides what to store: it allocates buffers once and
+  then writes and reads them at every step. Buffers are preallocated for the maximum length, so appending a
+  token is an \(O(n)\) slice write instead of an \(O(N)\) concatenation. One <code>step</code> function
+  handles both prefill and decoding; the causal mask is simply shifted by the cache length.</p>
+<pre><code>class LayerKVCache:
+    def alloc(self, name, shape, seq_axis):    # preallocate max_len slots
+        self._buffers[name] = np.zeros(shape, np.float32)
+        self._seq_axis[name] = seq_axis
+
+    def write(self, name, x, start):           # store x at [start, start + n)
+        ...
+
+    def read(self, name, end):                 # positions [0, end) as a tensor
+        ...</code></pre>
+
+  <h3>Attention variants and latent RoPE</h3>
+  <ul>
+    <li><strong>Tucker attention.</strong> The head factor is folded into the core once per call; per-head
+    queries for all heads come from one matmul, and because keys and values are shared, heads are folded
+    into the query dimension so scores and the weighted sum are single batched matmuls.</li>
+    <li><strong>MLA.</strong> Per-head keys and values are never built: the key up-projection is absorbed
+    into the query and the value up-projection is applied after the weighted sum, as in DeepSeek-V2's
+    inference path.</li>
+    <li><strong>GQA/MQA.</strong> The query heads of a group are folded into the sequence dimension and run
+    against the compact cache, without repeating \(K\) and \(V\).</li>
+    <li><strong>RoPE.</strong> One differentiable operator rotates per-head keys (MHA/GQA/MQA) or latent keys
+    (Tucker, MLA); angles are computed in float64 to avoid phase drift at long contexts.</li>
+  </ul>
+
+  <h3>CUDA kernels</h3>
+  <p>A <strong>fused Tucker decoding kernel</strong> computes dot products, scaling, softmax and value
+  aggregation in one pass over the compressed cache: no per-head duplication of keys and values, an online
+  softmax without intermediate score buffers, register-resident pre-scaled queries and warp-level
+  reductions. A <strong>latent RoPE kernel</strong> rotates coordinate pairs in parallel, shares one kernel
+  between forward and backward, and during decoding rotates only the newly cached keys.</p>
+<pre><code>// merge per-warp partial softmax results with the global maximum
+float denominator = 0.0f, numerator = 0.0f;
+#pragma unroll
+for (int w = 0; w &lt; NUM_WARPS; w++) {
+    if (warp_sum[w] &gt; 0.0f) {
+        float weight = expf(warp_max[w] - block_max);
+        denominator += weight * warp_sum[w];
+        numerator   += weight * warp_output[w][coord];
+    }
+}
+out[coord] = __fdividef(numerator, denominator);</code></pre>
+
+  <h3>Making MiniTorch faster</h3>
+  <p>Profiling showed that much of the time went into data movement the computation does not need. Three
+  changes, with identical results, make a training step <strong>1.9&times;</strong> faster and a decoding
+  step 25% faster:</p>
+  <div class="table-wrap">
+  <table class="compact">
+    <thead><tr><th>Change</th><th>Before</th><th>After</th></tr></thead>
+    <tbody>
+      <tr><td>One-hot embeddings without a \(V\times V\) identity matrix (decode step)</td><td>357 ms</td><td>269 ms</td></tr>
+      <tr><td><code>view</code> / <code>permute</code> share storage instead of copying (train step)</td><td>12.0 s</td><td>7.7 s</td></tr>
+      <tr><td>Adam update on the host arrays (train step)</td><td>7.7 s</td><td>6.4 s</td></tr>
+      <tr class="sum"><td>Training throughput</td><td>430 tok/s</td><td>770 tok/s</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p>Correctness is checked end to end: cached decoding (prefill, single tokens and chunks) matches a full
+  forward pass at every position for every variant, and the loss and all 70 parameter gradients of the full
+  model agree with a PyTorch re-implementation to a relative error of about \(2\times10^{-6}\).</p>
+</section>
+
+<section id="setup">
+  <h2>Experimental setup</h2>
+  <p>All experiments use a 4-layer decoder-only Transformer with \(d=256\), 8 query heads (\(d_h=32\)) and
+  a 256-wide feed-forward layer; only the attention module changes. We compare MHA, GQA (\(n_{kv}=2\)), MQA,
+  MLA and Tucker attention at three cache sizes (1/4, 1/8 and 1/16 of MHA's), and where possible at the
+  same number of attention weights.</p>
+  <ul>
+    <li><strong>Translation:</strong> IWSLT14 German&ndash;English, 10k BPE vocabulary, learned position
+    embeddings, 5 epochs; validation loss on all 4512 sentences and BLEU on 500 test sentences. Trained and
+    benchmarked in MiniTorch on an RTX 5070 Ti laptop GPU.</li>
+    <li><strong>Long context:</strong> multi-query associative recall (MQAR) trained up to 2048 tokens and
+    tested up to 8192 (3 seeds); TinyStories language modeling (up to 261M tokens) followed by passkey and
+    needle-in-a-haystack fine-tuning up to 512 tokens and testing up to 2048 (10 seeds). These use RoPE and
+    ran on H100 GPUs.</li>
+  </ul>
+</section>
+
+<section id="results">
+  <h2>Results</h2>
+
+  <h3>Memory: the cache shrinks exactly as predicted</h3>
+  <div class="row">
+    <figure><img src="static/img/cache_memory.png" alt="KV cache size per model at 32k tokens"></figure>
+    <div>
+      <p>Measured cache sizes match the formulas exactly for every variant. At batch 32 and 32k tokens, MHA
+      needs <strong>8.6&nbsp;GB</strong>, more than our laptop GPU can spare next to the activations, while
+      the compressed variants need 2.1&nbsp;GB (1/4), 1.1&nbsp;GB (1/8) or 0.5&nbsp;GB (1/16).</p>
+      <p>The cache itself is essential: at batch 8 and 2048 tokens, generating a token takes 18.5&nbsp;s
+      without a cache and 0.40&nbsp;s with it, a <strong>46&times;</strong> speedup for MHA (44&ndash;64&times;
+      for the other variants).</p>
+    </div>
+  </div>
+
+  <h3>Quality: Tucker matches head sharing with fewer weights</h3>
+  <figure class="wide"><img src="static/img/quality.png" alt="Validation loss and BLEU per model grouped by cache size"></figure>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>Cache vs. MHA</th><th>Variant</th><th class="num">Attn. params / layer</th><th class="num">Val loss &darr;</th><th class="num">BLEU &uarr;</th></tr></thead>
+    <tbody>
+      <tr><td>1</td><td>MHA</td><td class="num">263k</td><td class="num">3.316</td><td class="num">14.77</td></tr>
+      <tr class="grp"><td>1/4</td><td>GQA (\(n_{kv}=2\))</td><td class="num">164k</td><td class="num">3.410</td><td class="num">13.78</td></tr>
+      <tr class="hl"><td>1/4</td><td>Tucker (8,64,64)</td><td class="num"><strong>131k</strong></td><td class="num">3.417</td><td class="num">14.18</td></tr>
+      <tr><td>1/4</td><td>Tucker (8,128,64)</td><td class="num">230k</td><td class="num"><strong>3.354</strong></td><td class="num">14.38</td></tr>
+      <tr><td>1/4</td><td>MLA (\(d_c=128\))</td><td class="num">230k</td><td class="num">3.374</td><td class="num">14.39</td></tr>
+      <tr class="grp"><td>1/8</td><td>MQA</td><td class="num">148k</td><td class="num">3.396</td><td class="num">14.45</td></tr>
+      <tr><td>1/8</td><td>Tucker (8,128,32)</td><td class="num">148k</td><td class="num">3.409</td><td class="num">14.07</td></tr>
+      <tr><td>1/8</td><td>Tucker (8,32,32)</td><td class="num">50k</td><td class="num">3.500</td><td class="num">12.28</td></tr>
+      <tr><td>1/8</td><td>Tucker (4,32,32)</td><td class="num">41k</td><td class="num">3.502</td><td class="num">13.07</td></tr>
+      <tr><td>1/8</td><td>MLA (\(d_c=64\))</td><td class="num">181k</td><td class="num">3.436</td><td class="num">13.23</td></tr>
+      <tr class="grp"><td>1/16</td><td>Tucker (8,16,16)</td><td class="num">21k</td><td class="num">3.593</td><td class="num">12.02</td></tr>
+      <tr><td>1/16</td><td>Tucker (8,192,16)</td><td class="num">156k</td><td class="num">3.540</td><td class="num">12.65</td></tr>
+      <tr><td>1/16</td><td>MLA (\(d_c=32\))</td><td class="num">156k</td><td class="num">3.492</td><td class="num">12.85</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <ul class="findings">
+    <li><strong>Equal cache, fewer weights.</strong> At 1/4 of MHA's cache, Tucker (8,64,64) ties GQA (3.417
+    vs. 3.410) with 20% fewer attention weights; at 1/8, Tucker (8,128,32) ties MQA with the same cache and
+    weights.</li>
+    <li><strong>A dial head sharing does not have.</strong> Tucker (8,32,32) keeps MQA's cache with a third
+    of its weights for +0.1 loss, compressing the head mode is almost free (4,32,32), and Tucker reaches 1/16
+    of the cache, which no GQA/MQA configuration of this model can.</li>
+    <li><strong>Tied vs. separate latents.</strong> With the same cache and weights as MLA, Tucker
+    (8,128,64) is the best model at 1/4, so MLA's edge there comes from its extra weights, not from tying.
+    Tying helps only at the smallest cache, where each of Tucker's two latents has just 16 dimensions.</li>
+  </ul>
+
+  <h3>Speed: faster decoding, same training speed</h3>
+  <div class="table-wrap">
+  <table class="compact">
+    <thead><tr><th>Variant</th><th>Cache vs. MHA</th><th class="num">Laptop (MiniTorch)</th><th class="num">H100 (with CUDA kernels)</th></tr></thead>
+    <tbody>
+      <tr><td>GQA (\(n_{kv}=2\))</td><td>1/4</td><td class="num">1.44&times;</td><td class="num">2.04&times;</td></tr>
+      <tr><td>Tucker (8,64,64)</td><td>1/4</td><td class="num">1.37&times;</td><td class="num">2.32&times;</td></tr>
+      <tr><td>MLA (\(d_c=128\))</td><td>1/4</td><td class="num">1.43&times;</td><td class="num">&ndash;</td></tr>
+      <tr><td>MQA</td><td>1/8</td><td class="num">1.60&times;</td><td class="num">2.69&times;</td></tr>
+      <tr><td>Tucker (8,32,32)</td><td>1/8</td><td class="num">1.45&times;</td><td class="num">2.66&times;</td></tr>
+      <tr><td>Tucker (4,32,32)</td><td>1/8</td><td class="num">1.47&times;</td><td class="num">2.46&times;</td></tr>
+      <tr><td>MLA (\(d_c=64\))</td><td>1/8</td><td class="num">1.58&times;</td><td class="num">&ndash;</td></tr>
+      <tr><td>Tucker (8,16,16)</td><td>1/16</td><td class="num">1.53&times;</td><td class="num">2.53&times;</td></tr>
+      <tr><td>MLA (\(d_c=32\))</td><td>1/16</td><td class="num">1.68&times;</td><td class="num">&ndash;</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p class="note">Decoding speedup over MHA at batch 32 and a 1024-token context. On the H100, Tucker
+  (8,64,64) outpaces GQA at the same cache size (2.32&times; vs. 2.04&times;).</p>
+  <div class="row">
+    <figure><img src="static/img/decode_speedup.png" alt="Measured decode speedup vs. the cache-read bound"><figcaption>Measured speedup (bars) vs. the speedup if a step only read the cache (markers).</figcaption></figure>
+    <figure><img src="static/img/train_throughput.png" alt="Training throughput relative to MHA"><figcaption>Training throughput relative to MHA: compressing attention does not slow training down.</figcaption></figure>
+  </div>
+  <details>
+    <summary>Speedup for every batch size and context length</summary>
+    <figure class="wide"><img src="static/img/decode_speedup_grid.png" alt="Decode speedup heatmap over batch and context"></figure>
+  </details>
+</section>
+
+<section id="analysis">
+  <h2>Why decoding is not 4&ndash;16&times; faster</h2>
+  <div class="row">
+    <figure><img src="static/img/decode_breakdown.png" alt="Decode step split into fixed cost and context-dependent cost"></figure>
+    <div>
+      <p>If a step only read the cache, the speedup would equal the cache ratio. Fitting the step time as
+      \(t = a + b\,N\) over context length \(N\) shows why it does not: MHA pays a fixed
+      \(a = 271\) ms per step and only \(b = 0.24\) ms per cached token, so at 1024 tokens just half of the
+      step (249 of 521 ms) depends on the cache. Even a model with <em>no</em> cache could be at most
+      <strong>1.9&times;</strong> faster here, and the measured 1.37&ndash;1.68&times; is already most of
+      that.</p>
+      <p>The fixed cost comes from MiniTorch itself: every CUDA operation allocates memory and copies its
+      inputs to the GPU and back, about 0.8 ms per operation regardless of size. Tucker attention runs 469
+      operations per step against 381 for MHA, so the number of operations matters as much as the cache.
+      The full 4&ndash;16&times; appears only when decoding is limited by reading the cache from GPU memory,
+      which is what the H100 numbers start to show.</p>
+    </div>
+  </div>
+</section>
+
+<section id="long-context">
+  <h2>Long-context retrieval</h2>
+
+  <h3>MQAR: capacity holds, RoPE extrapolation does not</h3>
+  <figure class="wide"><img src="static/img/mqar_main.png" alt="MQAR recall vs. context length and retrieval distance"></figure>
+  <div class="table-wrap">
+  <table class="compact">
+    <thead><tr><th>Variant</th><th class="num">Cache</th><th class="num">2048</th><th class="num">4096</th><th class="num">8192</th></tr></thead>
+    <tbody>
+      <tr><td>MHA</td><td class="num">512</td><td class="num">100.0</td><td class="num">70.2</td><td class="num">33.1</td></tr>
+      <tr><td>GQA (\(n_{kv}=2\))</td><td class="num">128</td><td class="num">99.9</td><td class="num">68.7</td><td class="num">32.1</td></tr>
+      <tr class="hl"><td>Tucker (8,64,64)</td><td class="num">128</td><td class="num">99.7</td><td class="num"><strong>78.4</strong></td><td class="num"><strong>38.1</strong></td></tr>
+      <tr><td>MQA</td><td class="num">64</td><td class="num">99.8</td><td class="num">69.6</td><td class="num">32.4</td></tr>
+      <tr><td>MLA (\(d_c=64\))</td><td class="num">64</td><td class="num">99.9</td><td class="num">74.5</td><td class="num">35.1</td></tr>
+      <tr><td>Tucker (8,32,32)</td><td class="num">64</td><td class="num">99.8</td><td class="num">67.3</td><td class="num">32.0</td></tr>
+      <tr><td>Tucker (4,32,32)</td><td class="num">64</td><td class="num">99.4</td><td class="num">66.6</td><td class="num">30.8</td></tr>
+      <tr><td>Tucker (8,16,16)*</td><td class="num">32</td><td class="num">77.4</td><td class="num">42.1</td><td class="num">19.7</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p class="note">Recall (%) with 32 key-value pairs, mean over 3 seeds; models are trained up to 2048
+  tokens. *Mean over the 5 of 7 seeds that converged.</p>
+  <ul class="findings">
+    <li><strong>4&ndash;8&times; compression costs nothing inside the window.</strong> Every variant with at
+    least 64 cached floats per token stays at 99&ndash;100% recall, even with 128 key-value pairs in one
+    2048-token context: each token still has its own latent slot.</li>
+    <li><strong>1/16 hits a capacity limit.</strong> Tucker (8,16,16) fails to learn the task in 2 of 7 seeds
+    and loses recall as more pairs are packed in, consistent with keys interfering in a 16-dimensional
+    latent.</li>
+    <li><strong>Beyond the window, RoPE decides.</strong> Recall stays near-perfect for every distance seen
+    in training and drops right after it, so the failure is phase extrapolation, not cache size. Tucker
+    (8,64,64) and MLA rotate in a 64-dimensional latent (32 frequency pairs) and degrade most gracefully.</li>
+  </ul>
+
+  <h3>TinyStories, passkey and needle-in-a-haystack</h3>
+  <figure class="wide"><img src="static/img/retrieval_main.png" alt="Passkey and needle accuracy vs. prompt length">
+    <figcaption>Retrieval accuracy vs. prompt length (10-seed mean). Models are fine-tuned up to 512 tokens,
+    so 1024 and 2048 tokens test 2&times; and 4&times; RoPE extrapolation.</figcaption></figure>
+  <figure class="narrow"><img src="static/img/ts_lm.png" alt="TinyStories validation loss during training">
+    <figcaption>TinyStories validation loss up to 261M training tokens (5-seed mean).</figcaption></figure>
+  <div class="table-wrap">
+  <table class="compact">
+    <thead><tr><th>Variant</th><th class="num">Cache</th><th class="num">LM loss &darr;</th><th class="num">Passkey @1024</th><th class="num">Needle @2048</th></tr></thead>
+    <tbody>
+      <tr><td>MHA</td><td class="num">512</td><td class="num"><strong>1.567</strong></td><td class="num">53</td><td class="num">70</td></tr>
+      <tr><td>GQA (\(n_{kv}=2\))</td><td class="num">128</td><td class="num">1.614</td><td class="num">39</td><td class="num">28</td></tr>
+      <tr><td>Tucker (8,64,64)</td><td class="num">128</td><td class="num">1.628</td><td class="num">48</td><td class="num">71</td></tr>
+      <tr><td>MQA</td><td class="num">64</td><td class="num">1.629</td><td class="num">39</td><td class="num">40</td></tr>
+      <tr class="hl"><td>MLA (\(d_c=64\))</td><td class="num">64</td><td class="num">1.628</td><td class="num"><strong>80</strong></td><td class="num"><strong>94</strong></td></tr>
+      <tr><td>Tucker (8,32,32)</td><td class="num">64</td><td class="num">1.719</td><td class="num">33</td><td class="num">33</td></tr>
+      <tr><td>Tucker (4,32,32)</td><td class="num">64</td><td class="num">1.742</td><td class="num">19</td><td class="num">36</td></tr>
+      <tr><td>Tucker (8,16,16)</td><td class="num">32</td><td class="num">1.838</td><td class="num">28</td><td class="num">16</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p class="note">Validation loss after 261M training tokens (5 seeds) and exact-match accuracy (%, 10 seeds).
+  Retrieval models are fine-tuned on prompts up to 512 tokens.</p>
+  <ul class="findings">
+    <li><strong>Language modeling follows attention capacity.</strong> MHA is best; Tucker (8,64,64), MLA
+    and MQA tie at 1.628&ndash;1.629, with Tucker using the fewest parameters of the three. Lowering the
+    Tucker ranks costs loss even at the same cache size.</li>
+    <li><strong>Up to 512 tokens, every variant scores 99&ndash;100%</strong> on both tasks at every depth,
+    including the 1/16 cache.</li>
+    <li><strong>Beyond it, the task matters.</strong> Copying an exact 5-digit passkey collapses once the
+    distance exceeds what fine-tuning saw; recalling a story fact degrades far more gently. At 2048 tokens,
+    Tucker (8,64,64) matches MHA on the needle task (71% vs. 70%) with a quarter of the cache, while GQA at
+    the same cache drops to 28%.</li>
+  </ul>
+  <details>
+    <summary>Accuracy by needle depth</summary>
+    <figure class="wide"><img src="static/img/retrieval_heatmaps.png" alt="Exact-match accuracy by needle depth at 1024 and 2048 tokens"></figure>
+  </details>
+</section>
+
+<section id="ablations">
+  <h2>Ablations</h2>
+  <div class="row">
+    <div>
+      <h3>Learning rate</h3>
+      <p>The assignment's default learning rate of 0.02 stalls at a validation loss of about 5.5, in
+      MiniTorch and in a PyTorch copy of the same model alike. A sweep picks 0.002 for every variant.</p>
+      <table class="compact">
+        <thead><tr><th>Learning rate</th><th class="num">Epoch 1</th><th class="num">Epoch 5</th></tr></thead>
+        <tbody>
+          <tr><td>0.02 (default)</td><td class="num">5.54</td><td class="num">5.30</td></tr>
+          <tr><td>0.005</td><td class="num">4.84</td><td class="num">3.54</td></tr>
+          <tr class="hl"><td>0.002</td><td class="num">4.56</td><td class="num"><strong>3.33</strong></td></tr>
+          <tr><td>0.001</td><td class="num">4.72</td><td class="num">3.62</td></tr>
+          <tr><td>0.0005</td><td class="num">5.01</td><td class="num">3.99</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div>
+      <h3>Initialization</h3>
+      <p>Initializing every Tucker factor like a linear layer makes the initial attention scores about
+      12&times; larger than MHA's at ranks (8,64,64); the softmax saturates and training barely moves
+      (validation loss <strong>4.74</strong> vs. <strong>3.52</strong> in the same quick run). Drawing the
+      core from \(\mathcal{N}(0,\, d/(9\,r_1 r_2 r_3))\) gives each head MHA's initial variance. MLA's
+      up-projections likewise use \(\mathcal{N}(0, 1/d_c)\) so keys and values start with MHA's variance.</p>
+    </div>
+  </div>
+</section>
+
+<section id="conclusion">
+  <h2>Conclusion</h2>
+  <p>Tucker attention turns the KV cache into a tunable quantity: it matches GQA at 1/4 of MHA's cache with
+  20% fewer attention weights, matches MQA at 1/8, and goes down to 1/16 where head sharing cannot follow.
+  With the same cache and weights it matches MLA, so separate key and value latents work as well as a tied
+  one except at the smallest cache. In MiniTorch, smaller caches decode up to 1.7&times; faster on a laptop
+  and 2.7&times; on an H100 without slowing training, and the rest of a step is the framework's fixed cost
+  per operation. For long contexts, 4&ndash;8&times; compression keeps retrieval intact inside the training
+  window, and beyond it RoPE extrapolation, not the cache, sets the limit.</p>
+  <p><strong>Limitations.</strong> The model is small (4 layers, \(d=256\)); translation runs use one seed,
+  so small loss differences are ties; speed results are specific to MiniTorch.</p>
+  <p><strong>Future work.</strong> GPU-resident tensors in MiniTorch, so that a smaller cache also means
+  less data movement; a fused decoding kernel over the latent cache for every variant; pairing latent RoPE
+  with frequency scaling such as YaRN to retrieve past the training window; and evaluation at larger
+  scale.</p>
+</section>
+
+<section id="bibtex">
+  <h2>BibTeX</h2>
+<pre><code>@misc{long2026tuckerminitorch,
+  title  = {Tucker Approximate Attention: Implementation and Evaluation for Long-Context Scaling},
+  author = {Long, Jiesen and Gupta, Soumil and Qin, Lucas},
+  year   = {2026},
+  note   = {Course project, 11-868 Large Language Model Systems, Carnegie Mellon University},
+  url    = {https://github.com/Smart-Jason/tucker-attention-minitorch}
+}</code></pre>
+</section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>Built on the MiniTorch framework from the 11-868 course assignments and on
+    <a href="https://proceedings.mlr.press/v306/klein26a.html">Tucker Attention</a> (Klein et al., ICML 2026).
+    Code under the MIT license.</p>
+  </div>
+</footer>
+
+</body>
+</html>

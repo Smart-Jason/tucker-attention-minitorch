@@ -6,7 +6,7 @@
 
 Carnegie Mellon University · 11-868 Large Language Model Systems, Fall 2026
 
-[**Results**](#results) · [**Code**](#repository-structure)
+[**Project page**](https://smart-jason.github.io/tucker-attention-minitorch/) · [**Results**](#results) · [**Code**](#repository-structure)
 
 <img src="assets/cache_layout.png" width="85%">
 
@@ -181,7 +181,7 @@ Models are fine-tuned on prompts up to 512 tokens.
 | `results/` | Raw benchmark numbers (CSV) behind the results above. |
 | `runs/` | Logs and summaries of the IWSLT14 training runs (metrics per epoch, BLEU, generations). |
 | `scripts/` | Shell scripts for setting up GPU machines and running the experiment batches. |
-| `docs/` | Our experiment plan from the middle of the project. |
+| `docs/` | The project page (`index.html`) and our experiment plan from the middle of the project. |
 | `assets/` | Figures used in this README. |
 
 ## Citation
