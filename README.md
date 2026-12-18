@@ -200,3 +200,7 @@ Models are fine-tuned on prompts up to 512 tokens.
 
 This project builds on the MiniTorch framework from the 11-868 course assignments and on the Tucker
 attention paper by Klein et al. (ICML 2026). We thank the 11-868 teaching staff for their feedback.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
